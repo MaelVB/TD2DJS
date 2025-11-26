@@ -1,3 +1,7 @@
+/**
+ * Player state interface
+ * Represents all the data associated with a player in the game
+ */
 export interface PlayerState {
   id: string;
   nickname: string;
@@ -9,6 +13,10 @@ export interface PlayerState {
   side: 'top' | 'bottom';
 }
 
+/**
+ * Tower state interface
+ * Represents a defensive tower owned by a player
+ */
 export interface TowerState {
   id: string;
   ownerId: string;
@@ -21,9 +29,13 @@ export interface TowerState {
   cooldown: number; // seconds until next shot
 }
 
+/**
+ * Unit state interface
+ * Represents an attacking unit moving toward the enemy base
+ */
 export interface UnitState {
   id: string;
-  ownerId: string;
+  ownerId: string; // which player sent this unit
   x: number;
   y: number;
   speed: number;
@@ -32,6 +44,10 @@ export interface UnitState {
   directionY: number; // +1 for down, -1 for up
 }
 
+/**
+ * Game room interface
+ * Contains the full server-authoritative game state
+ */
 export interface GameRoom {
   id: string;
   players: PlayerState[];
@@ -42,6 +58,10 @@ export interface GameRoom {
   lastUpdateTime: number;
 }
 
+/**
+ * Client game state interface
+ * The filtered view of the game state sent to each client
+ */
 export interface ClientGameState {
   roomId: string;
   you: PlayerState;

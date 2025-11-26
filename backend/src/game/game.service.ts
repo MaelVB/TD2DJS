@@ -1,32 +1,68 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { GameRoom, PlayerState, TowerState, UnitState, ClientGameState } from './types';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { randomUUID } from 'crypto';
+import {
+  GameRoom,
+  PlayerState,
+  TowerState,
+  UnitState,
+  ClientGameState,
+} from './interfaces';
+import { GAME_CONFIG } from './constants';
 
+/**
+ * Game Service
+ * Manages the server-authoritative game state and game loop
+ * Implements OnModuleDestroy to clean up intervals
+ */
 @Injectable()
-export class GameService {
+export class GameService implements OnModuleDestroy {
   private readonly logger = new Logger(GameService.name);
   private room: GameRoom | null = null;
-  private broadcastCallbacks: Array<(playerId: string, state: ClientGameState) => void> = [];
-  private tickInterval: NodeJS.Timer;
+  private broadcastCallbacks: Array<
+    (playerId: string, state: ClientGameState) => void
+  > = [];
+  private tickInterval: NodeJS.Timeout;
   private broadcastAccumulator = 0;
 
   constructor() {
-    this.tickInterval = setInterval(() => this.tick(), 1000 / 30);
+    this.tickInterval = setInterval(
+      () => this.tick(),
+      1000 / GAME_CONFIG.TICK_RATE,
+    );
+    this.logger.log(
+      `Game Service initialized with ${GAME_CONFIG.TICK_RATE} tick/s game loop`,
+    );
   }
 
-  /** Register a callback used by the gateway to broadcast to sockets */
-  onBroadcast(cb: (playerId: string, state: ClientGameState) => void) {
+  /**
+   * Clean up interval when module is destroyed
+   */
+  onModuleDestroy() {
+    if (this.tickInterval) {
+      clearInterval(this.tickInterval);
+      this.logger.log('Game loop stopped');
+    }
+  }
+
+  /**
+   * Register a callback used by the gateway to broadcast to sockets
+   * This allows the service to communicate with connected clients
+   */
+  onBroadcast(cb: (playerId: string, state: ClientGameState) => void): void {
     this.broadcastCallbacks.push(cb);
   }
 
+  /**
+   * Ensure a game room exists, creating one if necessary
+   */
   private ensureRoom(): GameRoom {
     if (!this.room) {
       this.room = {
         id: 'room1',
         players: [],
         units: [],
-        width: 800,
-        height: 600,
+        width: GAME_CONFIG.MAP_WIDTH,
+        height: GAME_CONFIG.MAP_HEIGHT,
         isRunning: false,
         lastUpdateTime: Date.now(),
       };
@@ -34,7 +70,15 @@ export class GameService {
     return this.room;
   }
 
-  joinGame(socketId: string, nickname: string): { room: GameRoom; player: PlayerState } {
+  /**
+   * Handle a player joining the game
+   * Assigns players to top or bottom side
+   * Starts the game when both players are ready
+   */
+  joinGame(
+    socketId: string,
+    nickname: string,
+  ): { room: GameRoom; player: PlayerState } {
     const room = this.ensureRoom();
     if (room.players.length >= 2) {
       // Reset for simplicity if both players already played
@@ -47,9 +91,9 @@ export class GameService {
     const player: PlayerState = {
       id: socketId,
       nickname,
-      baseHealth: 30,
-      gold: 100,
-      incomePerSecond: 5,
+      baseHealth: GAME_CONFIG.STARTING_BASE_HEALTH,
+      gold: GAME_CONFIG.STARTING_GOLD,
+      incomePerSecond: GAME_CONFIG.INCOME_PER_SECOND,
       towers: [],
       color,
       side,
@@ -65,7 +109,11 @@ export class GameService {
     return { room, player };
   }
 
-  leave(socketId: string) {
+  /**
+   * Handle a player leaving the game
+   * Resets the room if no players remain
+   */
+  leave(socketId: string): void {
     if (!this.room) return;
     this.room.players = this.room.players.filter((p) => p.id !== socketId);
     if (this.room.players.length === 0) {
@@ -73,23 +121,27 @@ export class GameService {
     }
   }
 
+  /**
+   * Place a tower on the map
+   * Validates position and deducts gold if successful
+   */
   placeTower(playerId: string, x: number, y: number): boolean {
     const room = this.ensureRoom();
     const player = room.players.find((p) => p.id === playerId);
     if (!player) return false;
     if (!this.isOnPlayerSide(player, y, room.height)) return false;
-    const cost = 40;
-    if (player.gold < cost) return false;
-    player.gold -= cost;
+    if (player.gold < GAME_CONFIG.TOWER_COST) return false;
+
+    player.gold -= GAME_CONFIG.TOWER_COST;
 
     const tower: TowerState = {
       id: randomUUID(),
       ownerId: player.id,
       x,
       y,
-      range: 120,
-      damage: 6,
-      fireRate: 1.2,
+      range: GAME_CONFIG.TOWER_INITIAL_RANGE,
+      damage: GAME_CONFIG.TOWER_INITIAL_DAMAGE,
+      fireRate: GAME_CONFIG.TOWER_INITIAL_FIRE_RATE,
       level: 1,
       cooldown: 0,
     };
@@ -97,29 +149,43 @@ export class GameService {
     return true;
   }
 
+  /**
+   * Upgrade a tower
+   * Increases damage, range, and fire rate
+   * Cost increases with tower level
+   */
   upgradeTower(playerId: string, towerId: string): boolean {
     const room = this.ensureRoom();
     const player = room.players.find((p) => p.id === playerId);
     if (!player) return false;
+    
     const tower = player.towers.find((t) => t.id === towerId);
     if (!tower) return false;
-    const cost = 50 + tower.level * 30;
+    
+    const cost =
+      GAME_CONFIG.BASE_UPGRADE_COST +
+      tower.level * GAME_CONFIG.UPGRADE_COST_INCREMENT;
     if (player.gold < cost) return false;
+    
     player.gold -= cost;
     tower.level += 1;
-    tower.damage += 4;
-    tower.range += 10;
-    tower.fireRate += 0.2;
+    tower.damage += GAME_CONFIG.TOWER_DAMAGE_INCREMENT;
+    tower.range += GAME_CONFIG.TOWER_RANGE_INCREMENT;
+    tower.fireRate += GAME_CONFIG.TOWER_FIRE_RATE_INCREMENT;
     return true;
   }
 
+  /**
+   * Buy and spawn a unit
+   * Unit spawns near the center and moves toward enemy base
+   */
   buyUnit(playerId: string): boolean {
     const room = this.ensureRoom();
     const player = room.players.find((p) => p.id === playerId);
     if (!player) return false;
-    const cost = 30;
-    if (player.gold < cost) return false;
-    player.gold -= cost;
+    if (player.gold < GAME_CONFIG.UNIT_COST) return false;
+    
+    player.gold -= GAME_CONFIG.UNIT_COST;
 
     const spawnY = room.height / 2 + (player.side === 'bottom' ? 20 : -20);
     const unit: UnitState = {
@@ -127,21 +193,28 @@ export class GameService {
       ownerId: player.id,
       x: room.width / 2,
       y: spawnY,
-      speed: 60,
-      health: 40,
-      maxHealth: 40,
+      speed: GAME_CONFIG.UNIT_SPEED,
+      health: GAME_CONFIG.UNIT_HEALTH,
+      maxHealth: GAME_CONFIG.UNIT_HEALTH,
       directionY: player.side === 'bottom' ? -1 : 1,
     };
     room.units.push(unit);
     return true;
   }
 
-  private tick() {
+  /**
+   * Main game loop tick
+   * Updates all game entities and broadcasts state to clients
+   */
+  private tick(): void {
     const room = this.room;
     if (!room || room.players.length < 2 || !room.isRunning) return;
 
     const now = Date.now();
-    const delta = Math.min((now - room.lastUpdateTime) / 1000, 0.1);
+    const delta = Math.min(
+      (now - room.lastUpdateTime) / 1000,
+      GAME_CONFIG.MAX_DELTA_TIME,
+    );
     room.lastUpdateTime = now;
 
     this.updateIncome(room.players, delta);
@@ -149,53 +222,91 @@ export class GameService {
     this.updateTowers(room, delta);
     this.checkGameOver(room);
 
+    // Broadcast state at configured interval
     this.broadcastAccumulator += delta;
-    if (this.broadcastAccumulator >= 0.1) {
+    if (this.broadcastAccumulator >= GAME_CONFIG.BROADCAST_INTERVAL) {
       this.broadcastAccumulator = 0;
       this.broadcastState();
     }
   }
 
-  private updateIncome(players: PlayerState[], delta: number) {
+  /**
+   * Update passive gold income for all players
+   */
+  private updateIncome(players: PlayerState[], delta: number): void {
     players.forEach((p) => {
       p.gold += p.incomePerSecond * delta;
-      p.gold = Math.min(999, p.gold);
+      p.gold = Math.min(GAME_CONFIG.MAX_GOLD, p.gold);
     });
   }
 
-  private updateUnits(room: GameRoom, delta: number) {
+  /**
+   * Update unit positions and check if they reached enemy base
+   */
+  private updateUnits(room: GameRoom, delta: number): void {
     const toRemove: Set<string> = new Set();
+    
     room.units.forEach((unit) => {
+      // Move unit toward enemy base
       unit.y += unit.speed * unit.directionY * delta;
+      
+      // Check if unit reached enemy base
       const targetBaseY = unit.directionY === -1 ? 40 : room.height - 40;
-      if ((unit.directionY === -1 && unit.y <= targetBaseY) || (unit.directionY === 1 && unit.y >= targetBaseY)) {
+      const hasReachedBase =
+        (unit.directionY === -1 && unit.y <= targetBaseY) ||
+        (unit.directionY === 1 && unit.y >= targetBaseY);
+      
+      if (hasReachedBase) {
         const opponent = room.players.find((p) => p.id !== unit.ownerId);
         if (opponent) {
-          opponent.baseHealth -= 2;
+          opponent.baseHealth -= GAME_CONFIG.UNIT_BASE_DAMAGE;
         }
         toRemove.add(unit.id);
       }
     });
+    
+    // Remove units that reached the base
     room.units = room.units.filter((u) => !toRemove.has(u.id));
   }
 
-  private updateTowers(room: GameRoom, delta: number) {
+  /**
+   * Update tower cooldowns and attack enemy units in range
+   */
+  private updateTowers(room: GameRoom, delta: number): void {
     room.players.forEach((player) => {
       player.towers.forEach((tower) => {
+        // Update cooldown
         tower.cooldown = Math.max(0, tower.cooldown - delta);
         if (tower.cooldown > 0) return;
-        const enemyUnits = room.units.filter((u) => u.ownerId !== player.id && this.isOnPlayerSide(player, u.y, room.height));
-        const target = enemyUnits.find((u) => this.distance(u.x, u.y, tower.x, tower.y) <= tower.range);
+
+        // Find enemy units on this player's side of the map
+        const enemyUnits = room.units.filter(
+          (u) =>
+            u.ownerId !== player.id &&
+            this.isOnPlayerSide(player, u.y, room.height),
+        );
+
+        // Attack the first unit in range
+        const target = enemyUnits.find(
+          (u) => this.distance(u.x, u.y, tower.x, tower.y) <= tower.range,
+        );
+
         if (target) {
           target.health -= tower.damage;
           tower.cooldown = 1 / tower.fireRate;
         }
       });
     });
+    
+    // Remove dead units
     room.units = room.units.filter((u) => u.health > 0);
   }
 
-  private checkGameOver(room: GameRoom) {
+  /**
+   * Check if any player has lost (base HP <= 0)
+   * Ends the game if a winner is found
+   */
+  private checkGameOver(room: GameRoom): void {
     const loser = room.players.find((p) => p.baseHealth <= 0);
     if (loser) {
       room.isRunning = false;
@@ -215,10 +326,16 @@ export class GameService {
     }
   }
 
-  private broadcastState() {
+  /**
+   * Broadcast the current game state to all connected clients
+   * Each player receives their own view with filtered opponent data
+   */
+  private broadcastState(): void {
     if (!this.room) return;
     const [p1, p2] = this.room.players;
     if (!p1 || !p2) return;
+
+    // Create a snapshot for each player with their specific view
     const snapshot = (player: PlayerState): ClientGameState => ({
       roomId: this.room!.id,
       you: { ...player, towers: player.towers.map((t) => ({ ...t })) },
@@ -228,24 +345,44 @@ export class GameService {
       height: this.room!.height,
       isRunning: this.room!.isRunning,
     });
+
+    // Send personalized state to each player
     [p1, p2].forEach((player) => {
       const state = snapshot(player);
       this.broadcastCallbacks.forEach((cb) => cb(player.id, state));
     });
   }
 
-  private resetRoom() {
+  /**
+   * Reset the game room
+   */
+  private resetRoom(): void {
     this.room = null;
   }
 
-  private isOnPlayerSide(player: PlayerState, y: number, height: number) {
+  /**
+   * Check if a coordinate is on the player's side of the map
+   */
+  private isOnPlayerSide(
+    player: PlayerState,
+    y: number,
+    height: number,
+  ): boolean {
     if (player.side === 'bottom') {
       return y >= height / 2 + 10;
     }
     return y <= height / 2 - 10;
   }
 
-  private distance(x1: number, y1: number, x2: number, y2: number) {
+  /**
+   * Calculate Euclidean distance between two points
+   */
+  private distance(
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+  ): number {
     const dx = x1 - x2;
     const dy = y1 - y2;
     return Math.sqrt(dx * dx + dy * dy);
