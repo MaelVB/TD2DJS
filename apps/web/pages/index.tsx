@@ -13,18 +13,53 @@ export default function Home() {
   const { state, actionResult, buyUnit, placeTower, upgradeTower, connected } = useGameClient(nickname);
 
   return (
-    <div style={{ fontFamily: 'sans-serif', color: '#e2e8f0', background: '#0b1220', minHeight: '100vh' }}>
+    <div
+      style={{
+        fontFamily: 'sans-serif',
+        color: '#e2e8f0',
+        background: '#0b1220',
+        minHeight: '100vh',
+        height: '100vh',
+        overflow: 'hidden',
+      }}
+    >
       <Head>
         <title>1v1 Tower Defense</title>
+        <style>{`
+          html, body, #__next { height: 100%; margin: 0; overflow: hidden; }
+        `}</style>
       </Head>
-      <main style={{ maxWidth: 960, margin: '0 auto', padding: 16 }}>
+      <main
+        style={{
+          maxWidth: 960,
+          margin: '0 auto',
+          padding: 16,
+          height: '100%',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 12,
+          overflow: 'hidden',
+        }}
+      >
         <h1>Mirrored 1v1 Tower Defense</h1>
         <p style={{ color: '#94a3b8' }}>
           Connect two browser tabs to play. Click on your half of the field to place towers, buy units with the button, and
           defend your base!
         </p>
+        <p style={{ color: '#cbd5e1', fontSize: 14 }}>
+          Molette/souris pour défiler verticalement la carte 7x25 et viser votre côté.
+        </p>
         <StatusBar state={state} connected={connected} />
-        <div style={{ display: 'flex', gap: 16 }}>
+        <div
+          style={{
+            display: 'flex',
+            gap: 16,
+            flex: 1,
+            minHeight: 0,
+            overflow: 'hidden',
+            alignItems: 'stretch',
+          }}
+        >
           <GameCanvas state={state} onPlaceTower={placeTower} />
           <Sidebar state={state} buyUnit={buyUnit} upgradeTower={upgradeTower} />
         </div>

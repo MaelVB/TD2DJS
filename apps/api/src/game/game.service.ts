@@ -7,7 +7,7 @@ import {
   UnitState,
   ClientGameState,
 } from './interfaces';
-import { GAME_CONFIG } from './constants';
+import { GAME_CONFIG, MAP_LAYOUT, TileType } from './constants';
 
 /**
  * Game Service
@@ -63,6 +63,12 @@ export class GameService implements OnModuleDestroy {
         units: [],
         width: GAME_CONFIG.MAP_WIDTH,
         height: GAME_CONFIG.MAP_HEIGHT,
+        map: {
+          cols: GAME_CONFIG.GRID_COLS,
+          rows: GAME_CONFIG.GRID_ROWS,
+          tileSize: GAME_CONFIG.TILE_SIZE,
+          layout: MAP_LAYOUT,
+        },
         isRunning: false,
         lastUpdateTime: Date.now(),
       };
@@ -129,7 +135,9 @@ export class GameService implements OnModuleDestroy {
     const room = this.ensureRoom();
     const player = room.players.find((p) => p.id === playerId);
     if (!player) return false;
-    if (!this.isOnPlayerSide(player, y, room.height)) return false;
+    const snapped = this.snapToCell(x, y, room);
+    if (!snapped || !this.isOnPlayerSide(player, snapped.snappedY)) return false;
+    if (!this.canBuildOn(snapped.cell, player)) return false;
     if (player.gold < GAME_CONFIG.TOWER_COST) return false;
 
     player.gold -= GAME_CONFIG.TOWER_COST;
@@ -137,8 +145,8 @@ export class GameService implements OnModuleDestroy {
     const tower: TowerState = {
       id: randomUUID(),
       ownerId: player.id,
-      x,
-      y,
+      x: snapped.snappedX,
+      y: snapped.snappedY,
       range: GAME_CONFIG.TOWER_INITIAL_RANGE,
       damage: GAME_CONFIG.TOWER_INITIAL_DAMAGE,
       fireRate: GAME_CONFIG.TOWER_INITIAL_FIRE_RATE,
@@ -187,12 +195,12 @@ export class GameService implements OnModuleDestroy {
     
     player.gold -= GAME_CONFIG.UNIT_COST;
 
-    const spawnY = room.height / 2 + (player.side === 'bottom' ? 20 : -20);
+    const spawn = this.getSpawnPosition(player.side);
     const unit: UnitState = {
       id: randomUUID(),
       ownerId: player.id,
-      x: room.width / 2,
-      y: spawnY,
+      x: spawn.x,
+      y: spawn.y,
       speed: GAME_CONFIG.UNIT_SPEED,
       health: GAME_CONFIG.UNIT_HEALTH,
       maxHealth: GAME_CONFIG.UNIT_HEALTH,
@@ -251,7 +259,10 @@ export class GameService implements OnModuleDestroy {
       unit.y += unit.speed * unit.directionY * delta;
       
       // Check if unit reached enemy base
-      const targetBaseY = unit.directionY === -1 ? 40 : room.height - 40;
+      const targetBaseY =
+        unit.directionY === -1
+          ? GAME_CONFIG.BASE_ROWS * GAME_CONFIG.TILE_SIZE
+          : room.height - GAME_CONFIG.BASE_ROWS * GAME_CONFIG.TILE_SIZE;
       const hasReachedBase =
         (unit.directionY === -1 && unit.y <= targetBaseY) ||
         (unit.directionY === 1 && unit.y >= targetBaseY);
@@ -283,7 +294,7 @@ export class GameService implements OnModuleDestroy {
         const enemyUnits = room.units.filter(
           (u) =>
             u.ownerId !== player.id &&
-            this.isOnPlayerSide(player, u.y, room.height),
+            this.isOnPlayerSide(player, u.y),
         );
 
         // Attack the first unit in range
@@ -319,6 +330,7 @@ export class GameService implements OnModuleDestroy {
             units: [],
             width: room.width,
             height: room.height,
+            map: room.map,
             isRunning: false,
           }),
         ),
@@ -343,6 +355,7 @@ export class GameService implements OnModuleDestroy {
       units: this.room!.units.map((u) => ({ ...u })),
       width: this.room!.width,
       height: this.room!.height,
+      map: this.room!.map,
       isRunning: this.room!.isRunning,
     });
 
@@ -363,15 +376,69 @@ export class GameService implements OnModuleDestroy {
   /**
    * Check if a coordinate is on the player's side of the map
    */
-  private isOnPlayerSide(
-    player: PlayerState,
+  private getNeutralBounds(): { topY: number; bottomY: number; midY: number } {
+    const neutralStartRow =
+      GAME_CONFIG.BASE_ROWS + GAME_CONFIG.PATH_ROWS_PER_SIDE;
+    const neutralEndRow = neutralStartRow + GAME_CONFIG.NEUTRAL_ROWS;
+    const topY = neutralStartRow * GAME_CONFIG.TILE_SIZE;
+    const bottomY = neutralEndRow * GAME_CONFIG.TILE_SIZE;
+    return { topY, bottomY, midY: (topY + bottomY) / 2 };
+  }
+
+  private corridorCenterX(): number {
+    const start = Math.floor((GAME_CONFIG.GRID_COLS - GAME_CONFIG.PATH_WIDTH) / 2);
+    const centerCol = start + (GAME_CONFIG.PATH_WIDTH - 1) / 2;
+    return (centerCol + 0.5) * GAME_CONFIG.TILE_SIZE;
+  }
+
+  private getSpawnPosition(side: 'top' | 'bottom'): { x: number; y: number } {
+    const { midY } = this.getNeutralBounds();
+    const slightOffset = GAME_CONFIG.TILE_SIZE * 0.15;
+    return {
+      x: this.corridorCenterX(),
+      y: midY + (side === 'bottom' ? slightOffset : -slightOffset),
+    };
+  }
+
+  private snapToCell(
+    x: number,
     y: number,
-    height: number,
-  ): boolean {
+    room: GameRoom,
+  ):
+    | {
+        snappedX: number;
+        snappedY: number;
+        cellX: number;
+        cellY: number;
+        cell: TileType | null;
+      }
+    | null {
+    if (!room.map) return null;
+    const clampedX = Math.min(Math.max(x, 0), room.width - 1);
+    const clampedY = Math.min(Math.max(y, 0), room.height - 1);
+    const cellX = Math.floor(clampedX / room.map.tileSize);
+    const cellY = Math.floor(clampedY / room.map.tileSize);
+    const snappedX = cellX * room.map.tileSize + room.map.tileSize / 2;
+    const snappedY = cellY * room.map.tileSize + room.map.tileSize / 2;
+    const cell = room.map.layout[cellY]?.[cellX] ?? null;
+    return { snappedX, snappedY, cellX, cellY, cell };
+  }
+
+  private canBuildOn(cell: TileType | null, player: PlayerState): boolean {
+    if (!cell) return false;
+    // Keep the neutral spawn band free, allow building on path/grass/base on your side
+    if (cell === 'spawn') return false;
+    if (cell === 'base-top' && player.side !== 'top') return false;
+    if (cell === 'base-bottom' && player.side !== 'bottom') return false;
+    return true;
+  }
+
+  private isOnPlayerSide(player: PlayerState, y: number): boolean {
+    const { midY } = this.getNeutralBounds();
     if (player.side === 'bottom') {
-      return y >= height / 2 + 10;
+      return y >= midY;
     }
-    return y <= height / 2 - 10;
+    return y <= midY;
   }
 
   /**

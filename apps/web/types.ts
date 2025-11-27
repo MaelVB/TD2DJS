@@ -1,3 +1,5 @@
+export type TileType = 'grass' | 'path' | 'spawn' | 'base-top' | 'base-bottom';
+
 export interface TowerState {
   id: string;
   ownerId: string;
@@ -32,6 +34,13 @@ export interface UnitState {
   directionY: number;
 }
 
+export interface MapState {
+  cols: number;
+  rows: number;
+  tileSize: number;
+  layout: TileType[][];
+}
+
 export interface ClientGameState {
   roomId: string;
   you: PlayerState;
@@ -39,5 +48,6 @@ export interface ClientGameState {
   units: UnitState[];
   width: number;
   height: number;
+  map: MapState;
   isRunning: boolean;
 }

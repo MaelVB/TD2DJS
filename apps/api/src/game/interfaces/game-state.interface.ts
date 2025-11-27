@@ -2,6 +2,8 @@
  * Player state interface
  * Represents all the data associated with a player in the game
  */
+import { TileType } from '../constants';
+
 export interface PlayerState {
   id: string;
   nickname: string;
@@ -54,6 +56,7 @@ export interface GameRoom {
   units: UnitState[];
   width: number;
   height: number;
+  map: MapState;
   isRunning: boolean;
   lastUpdateTime: number;
 }
@@ -62,6 +65,13 @@ export interface GameRoom {
  * Client game state interface
  * The filtered view of the game state sent to each client
  */
+export interface MapState {
+  cols: number;
+  rows: number;
+  tileSize: number;
+  layout: TileType[][];
+}
+
 export interface ClientGameState {
   roomId: string;
   you: PlayerState;
@@ -69,5 +79,6 @@ export interface ClientGameState {
   units: UnitState[];
   width: number;
   height: number;
+  map: MapState;
   isRunning: boolean;
 }
